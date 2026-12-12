@@ -26,6 +26,7 @@ const META = {
   repo: 'thumbnailer · main',                       // repository and branch
   facts: [['Stack', 'Go 1.24 · PostgreSQL 17'], ['Stages', '2']],
   snapshot: 'test fixtures',                        // where the packets come from, and the date
+  dots: 'A dot is the data on a line.',            // optional: the legend sentence for a dot, if a dot is not one real row
   trace: 'one uploaded image',                      // completes: Click "Trace one step" to follow …  Not necessary if TRACE is [].
 };
 ```
@@ -105,9 +106,9 @@ The page puts the steps in rows of 4. It numbers them. Do not put a number in `n
 
 If no real packet goes between two steps, give the step no `pk`. Then the dot of the block (`pk` of the block) moves there, or no dot if the block has none.
 
-The inside view adds the neighbour blocks automatically: the blocks with a line into this block are on the left, and the blocks with a line out of this block are on the right. You write nothing for them.
+The inside view adds the neighbour blocks automatically. The steps stand in one row. The blocks with a line into this block stand in a row behind the steps, and the blocks with a line out of this block stand in a row in front. You write nothing for them.
 
-Limit: the page connects each input to step 1 and each output to the last step. You cannot connect a neighbour to a middle step. If a middle step calls a neighbour block, say that in `d` of the step.
+Each neighbour line goes to the step that `sa` or `sb` of its line names (see FLOWS). Without `sa` and `sb`, the page connects each input to step 1 and each output to the last step.
 
 ## FLOWS
 
@@ -129,6 +130,7 @@ One object for each line.
 | `pk` | no | The packet that goes from `a` to `b`. |
 | `rk` | no | The packet that goes from `b` to `a` on the same line. |
 | `dash` | no | `1` for a conditional connection: one that occurs only in some configurations or some cases. |
+| `sa`, `sb` | no | The indexes of the steps of `a` and of `b` that send and receive the data of this line, from 0. The inside view of a block connects the line to these steps. Without them, a line comes in at the first step and goes out from the last step. |
 
 The id of the dot for `pk` is the line id. The id of the dot for `rk` is the line id and `~`.
 
@@ -181,6 +183,9 @@ One rectangle on the floor for each area that one process owns.
 | `label` | yes | The process name. It must be the `proc` of each block inside. |
 | `lx` | no | The grid x where the label starts. Default: `x0 + 0.3`. Use it to move the label away from a line. |
 | `back` | no | `true` puts the label behind the zone, not in front. |
+| `color` | no | A `#rrggbb` color. A zone with a color is a district: a tinted floor that the reader can click. Its name stays readable when the reader zooms out. |
+| `g` | no | The group key of the district, from `GROUPS`. |
+| `does`, `built`, `files` | no | The text and the repositories of the district, for its panel. |
 
 One process can have 2 or more zones. A block is fully inside a zone or fully outside it.
 

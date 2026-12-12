@@ -70,7 +70,7 @@ Include links to PRs or issues if they were created during the session.
 
 1. Determine the output path:
    ```
-   /Users/gabe/Documents/Obsidian Vault/handoffs/{project-name}/YYYY-MM-DD {Title in Title Case}.md
+   /Users/gabe/Documents/Obsidian/dev/handoffs/{project-name}/YYYY-MM-DD {Title in Title Case}.md
    ```
    - `{project-name}` comes from the git repo root directory name, or the current directory name if not in a repo
    - Strip any leading `.` from the project name (e.g., `.claude` → `claude`, `.config` → `config`)

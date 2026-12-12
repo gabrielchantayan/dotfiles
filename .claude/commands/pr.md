@@ -1,7 +1,7 @@
 ---
 description: Commit changes and create or update a pull request (project)
 argument-hint: [description]
-allowed-tools: Bash(git:*), Bash(gh:*), Skill(write-pr)
+allowed-tools: Bash(git:*), Bash(gh:*), Skill(pr-writing)
 model: opus
 ---
 
@@ -12,6 +12,7 @@ model: opus
 - Git status: !`git status --short`
 - Existing PR: !`gh pr view --json number,title,url 2>/dev/null || echo "No PR exists"`
 - Recent commits: !`git log main..HEAD --oneline 2>/dev/null || git log -3 --oneline`
+- Feature branches: !`git branch -r --list 'origin/gabe/feat-*' 2>/dev/null`
 
 ## Task
 
@@ -23,11 +24,14 @@ model: opus
 
 ### Step 2: Create or update the PR
 
-Important! All PRs must follow the standards in @.claude/skills/write-pr/SKILL.md
+Important! Invoke the `pr-writing` skill and follow it for the title and body.
 
 **If no PR exists:**
 
-Create a new PR following the standards.
+Create a new PR following the standards. Choose the base branch:
+
+- If the current branch was cut from a `gabe/feat-*` feature branch (check the feature branches in Context and `git merge-base`), set `--base` to that feature branch.
+- Otherwise use the repo's normal target (`staging` if it exists, else the default branch).
 
 **If a PR already exists:**
 
@@ -42,9 +46,8 @@ Create a new PR following the standards.
 
 2. Review whether the PR content accurately reflects the current diff:
    - Does the title follow semantic format (`type(scope): description`)?
-   - Does the description accurately describe all commits?
-   - Is the test plan still accurate?
-   - Are the release notes complete?
+   - Does **What it does** still describe the behavior after the merge?
+   - Does **What changed** cover every commit on the branch?
 
 3. Update the PR if needed:
 

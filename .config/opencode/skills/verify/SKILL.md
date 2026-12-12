@@ -1,3 +1,8 @@
+---
+name: verify
+description: Use when verifying a work package against SPEC.md requirements with independent checks, TypeScript compilation, and a structured pass/fail checklist.
+---
+
 # Verify Work Package
 1. Read SPEC.md and identify all requirements for the specified WP
 2. Use parallel Task agents to verify each requirement independently

@@ -53,6 +53,10 @@ nav .lab:first-child { margin-top: 0; }
 .stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 svg { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; user-select: none; }
 svg.drag { cursor: grabbing; }
+/* Three layers: the floor and the lines, the dots on a canvas, and the blocks and the names. Only the blocks of the upper layers take pointer events. */
+.stage svg, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.over { pointer-events: none; }
+.over .node { pointer-events: auto; }
 .zoom { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 5px; }
 .zoom button { width: 24px; height: 24px; padding: 0; background: var(--paper); }
 .zoom button:hover { background: var(--ink); }
@@ -86,7 +90,12 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0
 /* The drawing */
 .grid { stroke: var(--rule); stroke-width: 0.5; fill: none; }
 .zone { stroke: var(--ink); stroke-width: 0.6; stroke-dasharray: 4 3; fill: var(--shade); }
-.zlab { font: 8px var(--sans); letter-spacing: 0.14em; fill: var(--muted); text-transform: uppercase; }
+.zone[style] { cursor: pointer; stroke-width: 0.9; }
+.zone[style]:hover { stroke-width: 1.6; }
+.zlab { font: 8px var(--sans); letter-spacing: 0.14em; fill: var(--muted); text-transform: uppercase; pointer-events: none; }
+/* The name of a district at a fixed screen size. setVB sets the size. */
+.dname { font-family: var(--sans); font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; text-anchor: middle; paint-order: stroke; stroke: var(--paper); stroke-linejoin: round; pointer-events: none; }
+.gchip { display: inline-block; width: 9px; height: 9px; margin-right: 6px; vertical-align: -1px; border: 1px solid rgba(0, 0, 0, 0.35); }
 .case { stroke: var(--mist); stroke-width: 4.5; fill: none; stroke-linejoin: round; }
 .pad { fill: var(--ink); }
 .ttl { font: 9.5px var(--sans); fill: var(--ink); text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--paper); stroke-width: 3px; stroke-linejoin: round; }
@@ -108,13 +117,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0
 .node:hover .out, .node:focus-visible .out { stroke-width: 1.7; }
 .node.sel .out { stroke-width: 2.2; }
 .node.sel .f-top { fill: var(--ink); }
-.dim { opacity: 0.2; }
-.pk { cursor: pointer; }
-.pk .dot { fill: var(--ink); stroke: var(--paper); stroke-width: 0.8; }
-.pk .hit { fill: transparent; }
-.pk .ring { fill: none; stroke: var(--ink); stroke-width: 1; display: none; }
-.pk:hover .ring, .pk.sel .ring { display: block; }
-.pk.sel .dot { transform: scale(1.5); }
+/* Dimming fades the paint of each shape. An opacity on each group makes one offscreen surface for each group, and a selection then costs many times the frame time. */
+.dim, .dim * { fill-opacity: 0.2; stroke-opacity: 0.2; }
 
 @media (max-width: 880px) {
   html, body { height: auto; }
@@ -146,8 +150,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 0
           <pattern id="hv" width="2.6" height="3" patternUnits="userSpaceOnUse"><path class="hl" d="M.5 0V3"/></pattern>
           <pattern id="hw" width="1.9" height="3" patternUnits="userSpaceOnUse"><path class="hl" d="M.5 0V3"/></pattern>
         </defs>
-        <g id="floor"></g><g id="edges"></g><g id="pks"></g><g id="boxes"></g>
+        <g class="cam"><g id="floor"></g><g id="edges"></g></g>
       </svg>
+      <canvas id="dots" class="over"></canvas>
+      <svg id="top" class="over"><g class="cam"><g id="boxes"></g><g id="names"></g></g></svg>
       <button id="crumb" class="crumb" type="button" hidden>← Come back out</button>
       <div class="zoom"><button id="zin" type="button" aria-label="Zoom in">+</button><button id="zout" type="button" aria-label="Zoom out">−</button></div>
       <div id="hint" class="hint"></div>
@@ -189,9 +195,14 @@ const P = (x, y, z = 0) => [(x - y) * CX, (x + y) * CY - z * U];
 const pts = (a) => a.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const byId = Object.fromEntries(NODES.map((n) => [n.id, n]));
-const svg = $('#svg');
+/* The steps of each scene that the reader opened. The key is the scene id of the step, for example `api/3` or `api/3/1`. */
+const REG = {};
+const info = (id) => byId[id] || REG[id] || {};
+/* A darker tone of a #rrggbb color, for the outline and the label of a colored floor. */
+const shade = (hex, f) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * f).toString(16).padStart(2, '0')).join('');
+const svg = $('#svg'), stage = svg.parentNode;
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const state = { scene: 'main', sel: undefined, tab: 'does', playing: !reduce, trace: 0 };
+const state = { scene: 'main', stack: [], sel: undefined, tab: 'does', playing: !reduce, trace: 0 };
 let scene, vb = { x: 0, y: 0, w: 100, h: 100 }, home;
 
 const isoM = (p) => 'matrix(0.866 0.5 -0.866 0.5 ' + p[0].toFixed(1) + ' ' + p[1].toFixed(1) + ')';
@@ -228,50 +239,97 @@ function mainScene() {
   return { nodes: NODES, flows, pks: packets(flows), zones: ZONES };
 }
 /* The data that reaches `id` and the data that leaves it, read from `FLOWS`. */
+/* `sp` of a line holds the packet of each step: `sp.a` and `sp.b` for the packets of `pk` at the steps of a and of b, `sp.ra` and `sp.rb` for the packets of `rk`. */
 function neighbours(id) {
-  const ins = [], outs = [];
+  const ins = [], outs = [], sp = (f, key) => f.sp && f.sp[key];
   for (const f of FLOWS) {
-    if (f.b === id) ins.push({ id: f.a, pk: f.pk, f });
-    if (f.a === id && f.rk) ins.push({ id: f.b, pk: f.rk, f });
-    if (f.a === id) outs.push({ id: f.b, pk: f.pk, f });
-    if (f.b === id && f.rk) outs.push({ id: f.a, pk: f.rk, f });
+    if (f.b === id) ins.push({ id: f.a, pk: f.pk, sp: sp(f, 'b'), f });
+    if (f.a === id && f.rk) ins.push({ id: f.b, pk: f.rk, sp: sp(f, 'ra'), f });
+    if (f.a === id) outs.push({ id: f.b, pk: f.pk, sp: sp(f, 'a'), f });
+    if (f.b === id && f.rk) outs.push({ id: f.a, pk: f.rk, sp: sp(f, 'rb'), f });
   }
   return { ins, outs };
 }
-/* The traces between a column of n blocks and one face of the step at grid row y0. Block j has its centre at `yc`, its pad at `py`, and turns `off` units from the face. */
-function fan(n, y0) {
-  const mid = (n - 1) / 2;
-  const rows = Array.from({ length: n }, (_, j) => ({ yc: y0 + 1.5 + (j - mid) * 4.2, py: y0 + 2.7 - (n - 1 - j) * 0.45 }));
-  rows.filter((r) => r.yc < r.py).forEach((r, k) => { r.off = 1.2 + 0.5 * k; });
-  rows.filter((r) => r.yc >= r.py).reverse().forEach((r, k) => { r.off = 1.2 + 0.5 * k; });
-  return rows;
+/* The order of the tracks of `lines` that gives few crossings. Track 0 is nearest the steps. Each line has `xn`, the x of its end near the steps, and `xf`, the x of its end far from the steps.
+   Line A below line B crosses B if the far end of A is in the span of B, or if the near end of B is in the span of A. */
+function tracks(lines) {
+  const inside = (x, l) => x > Math.min(l.xn, l.xf) && x < Math.max(l.xn, l.xf);
+  const cost = (a, b) => (inside(a.xf, b) ? 1 : 0) + (inside(b.xn, a) ? 1 : 0);
+  const order = [...lines].sort((p, q) => Math.abs(p.xn - p.xf) - Math.abs(q.xn - q.xf));
+  for (let moved = true, pass = 0; moved && pass < 60; pass++) {
+    moved = false;
+    for (let i = 0; i + 1 < order.length; i++) if (cost(order[i + 1], order[i]) < cost(order[i], order[i + 1])) { [order[i], order[i + 1]] = [order[i + 1], order[i]]; moved = true; }
+  }
+  order.forEach((l, k) => { l.k = k; });
+}
+/* The inside of a block or a step. The steps stand in one row. The data that comes in starts at the ports behind the row. The data that goes out ends at the ports in front of the row.
+   Each line ends on the step that receives or sends its data. A line of FLOWS names these steps in `sa` and `sb`. Without them, the data comes in at the first step and goes out from the last step.
+   Port pads are at x = 0.25 + a multiple of 0.5, and step pads are at a multiple of 0.5. Thus a vertical segment of a port never lies on a vertical segment of a step. */
+/* The neighbours of a scene. A block of the map gets them from FLOWS. A step with `ports` gets them from its ports: { id, in, steps, pk, sp, what }. Any other step gets the step before it and the step after it. */
+function sceneNeighbours(parent) {
+  const entry = (p) => ({ id: p.id, pk: p.pk, sp: p.sp, f: p.in ? { a: p.id, b: parent.id, sb: p.steps, what: p.what } : { a: parent.id, b: p.id, sa: p.steps, what: p.what } });
+  if (parent.ports) return { ins: parent.ports.filter((p) => p.in).map(entry), outs: parent.ports.filter((p) => !p.in).map(entry) };
+  if (byId[parent.id]) return neighbours(parent.id);
+  return { ins: parent.prev ? [{ id: parent.prev, f: {} }] : [], outs: parent.next ? [{ id: parent.next, f: {} }] : [] };
 }
 function innerScene(parent) {
-  const W = 4, GAP = 7.5, OX = 3 * GAP + W + 8, BW = 4;
-  const steps = parent.inside.map((s, i) => ({ id: parent.id + '/' + i, num: i + 1, name: s.n, desc: s.d, why: s.why, files: [s.f], g: 'step', x: (i % 4) * GAP, y: Math.floor(i / 4) * 8, w: W, d: 3, h: 0.5 }));
+  const D = 3, SG = 3.5, PD = 2.5, n = parent.inside.length;
+  const { ins, outs } = sceneNeighbours(parent);
+  /* The steps of a block with `parts` are parts that work side by side, not a sequence. Its `links` connect two parts: { a, b, what, pk } with step indexes. */
+  const links = parent.parts ? (parent.links || []).map((k) => ({ ...k })) : [];
+  const stepsOf = (e, fallback) => { const s = e.f.a === parent.id ? e.f.sa : e.f.sb; return s && s.length ? s : [fallback]; };
+  const inL = ins.flatMap((e) => stepsOf(e, 0).map((s) => ({ e, s })));
+  const outL = outs.flatMap((e) => stepsOf(e, n - 1).map((s) => ({ e, s })));
+  const count = (lines, i) => lines.filter((l) => l.s === i).length;
+  const front = (i) => count(outL, i) + links.filter((k) => k.a === i).length + links.filter((k) => k.b === i).length;
+  let x = 0;
+  const steps = parent.inside.map((s, i) => {
+    const w = Math.max(4, 1.5 + 0.5 * Math.max(count(inL, i), front(i)));
+    const step = { id: parent.id + '/' + i, num: parent.parts ? undefined : i + 1, count: n, of: parent.name, name: s.n, desc: s.d, why: s.why, files: [s.f], inside: s.inside, ports: s.ports, g: 'step', x, y: 0, w, d: D, h: 0.5 };
+    x += w + SG;
+    return step;
+  });
+  steps.forEach((s, i) => { s.prev = steps[i - 1] && steps[i - 1].id; s.next = steps[i + 1] && steps[i + 1].id; REG[s.id] = s; });
   const pkOf = (i) => parent.inside[i].pk || parent.pk;
   const flows = [];
-  steps.forEach((n, i) => {
-    const m = steps[i + 1], y = n.y + 2.5;
-    if (!m) return;
-    const path = m.y === n.y ? [[n.x + W, y], [m.x, y]] : [[n.x + W, y], [28, y], [28, n.y + 5.5], [-0.75, n.y + 5.5], [-0.75, m.y + 2.5], [0, m.y + 2.5]];
-    flows.push({ id: 'st' + i, a: n.id, b: m.id, pk: pkOf(i), path });
-  });
-  const { ins, outs } = neighbours(parent.id);
-  const port = (side, nb, x, yc) => ({ id: side + ':' + nb.id, port: nb.id, name: byId[nb.id].name, kind: byId[nb.id].kind, g: 'port', x, y: yc - 1.25, w: BW, d: 2.5, h: 0.5 });
-  const first = steps[0], lastStep = steps[steps.length - 1], X = lastStep.x + W;
-  const inPorts = fan(ins.length, first.y).map((r, j) => {
-    const p = port('in', ins[j], -8 - BW, r.yc);
-    flows.push({ id: p.id, a: p.id, b: first.id, pk: ins[j].pk, dash: ins[j].f.dash, what: ins[j].f.what, path: [[-8, r.yc], [-r.off, r.yc], [-r.off, r.py], [0, r.py]] });
-    return p;
-  });
-  const outPorts = fan(outs.length, lastStep.y).map((r, j) => {
-    const p = port('out', outs[j], OX, r.yc);
-    flows.push({ id: p.id, a: lastStep.id, b: p.id, pk: outs[j].pk, dash: outs[j].f.dash, what: outs[j].f.what, path: [[X, r.py], [OX - r.off, r.py], [OX - r.off, r.yc], [OX, r.yc]] });
-    return p;
-  });
-  const made = flows.map(makeFlow), rows = Math.ceil(steps.length / 4);
-  return { parent, nodes: [...inPorts, ...steps, ...outPorts], flows: made, pks: packets(made), zones: [{ x0: -3, y0: -1.5, x1: 29, y1: rows * 8 - 3.5, label: parent.name + (parent.proc ? ' · ' + parent.proc : '') }] };
+  if (!parent.parts) steps.forEach((a, i) => { const b = steps[i + 1]; if (b) flows.push({ id: 'st' + i, a: a.id, b: b.id, pk: pkOf(i), path: [[a.x + a.w, 1.5], [b.x, 1.5]] }); });
+  const ports = [];
+  /* One row of ports. `out` is true for the row in front. */
+  const row = (entries, lines, out) => {
+    const centre = (l) => steps[l.s].x + steps[l.s].w / 2;
+    const groups = entries.map((e) => ({ e, lines: lines.filter((l) => l.e === e) }));
+    groups.forEach((g) => { g.c = g.lines.reduce((t, l) => t + centre(l), 0) / g.lines.length; g.w = Math.max(4, 1.5 + 0.5 * g.lines.length); });
+    groups.sort((p, q) => p.c - q.c);
+    let end = -Infinity;
+    for (const g of groups) { g.x = Math.floor(Math.max(g.c - g.w / 2, end + 1.5) * 2) / 2 + 0.25; end = g.x + g.w; }
+    /* Each step gives its pads to its lines from left to right in the order of their ports. Each port does the same. */
+    const portX = (l) => groups.find((g) => g.e === l.e).x;
+    /* In the front row, the ends of the links share the faces. Each face gives its pads from left to right in the order of the far ends. */
+    const ends = out ? links.flatMap((k) => [{ k, end: 'a', s: k.a, to: centre({ s: k.b }) }, { k, end: 'b', s: k.b, to: centre({ s: k.a }) }]) : [];
+    steps.forEach((st, i) => [...lines.filter((l) => l.s === i).map((l) => ({ l, to: portX(l) })), ...ends.filter((e) => e.s === i)]
+      .sort((p, q) => p.to - q.to).forEach((e, t) => { if (e.l) e.l.xn = st.x + 1 + 0.5 * t; else e.k[e.end === 'a' ? 'xa' : 'xb'] = st.x + 1 + 0.5 * t; }));
+    for (const g of groups) g.lines.sort((p, q) => p.xn - q.xn).forEach((l, t) => { l.xf = g.x + 1 + 0.5 * t; });
+    /* Links with a short span take the tracks nearest the steps. Then a link inside a longer link does not cross it. */
+    const nl = out ? links.length : 0;
+    if (out) [...links].sort((p, q) => Math.abs(p.xa - p.xb) - Math.abs(q.xa - q.xb)).forEach((k, t) => { k.k = t; });
+    tracks(lines);
+    const m = lines.length + nl, yTrack = (k) => (out ? D + 1.5 + 0.5 * k : -1.5 - 0.5 * k), yFace = out ? D + 2.5 + 0.5 * m : -2.5 - 0.5 * m;
+    if (out) links.forEach((k, t) => flows.push({ id: 'ln' + t, a: steps[k.a].id, b: steps[k.b].id, pk: k.pk, what: k.what, path: [[k.xa, D], [k.xa, yTrack(k.k)], [k.xb, yTrack(k.k)], [k.xb, D]] }));
+    lines.forEach((l) => { l.k += nl; });
+    for (const g of groups) {
+      const p = { id: (out ? 'out:' : 'in:') + g.e.id, port: g.e.id, name: info(g.e.id).name, kind: info(g.e.id).kind || 'stage', g: 'port', x: g.x, y: out ? yFace : yFace - PD, w: g.w, d: PD, h: 0.5 };
+      ports.push(p);
+      g.lines.forEach((l, t) => {
+        const near = [l.xn, out ? D : 0], far = [l.xf, yFace], path = [near, [l.xn, yTrack(l.k)], [l.xf, yTrack(l.k)], far];
+        const step = steps[l.s].id, base = { id: p.id + '#' + t, pk: (g.e.sp && g.e.sp[l.s]) || g.e.pk, dash: g.e.f.dash, what: g.e.f.what };
+        flows.push(out ? { ...base, a: step, b: p.id, path } : { ...base, a: p.id, b: step, path: path.toReversed() });
+      });
+    }
+  };
+  row(ins, inL, false);
+  row(outs, outL, true);
+  const made = flows.map(makeFlow);
+  return { parent, nodes: [...steps, ...ports], flows: made, pks: packets(made), zones: [{ x0: -1, y0: -1, x1: x - SG + 1, y1: D + 1, label: parent.name + (parent.proc ? ' · ' + parent.proc : '') }] };
 }
 
 const FILL = { hatch: ['hv', 'hw'], dots: ['hd', 'hd'], bands: ['hh', 'hh'] };
@@ -306,21 +364,23 @@ function roundedSlab(g, n, z0, z1) {
 }
 function drawNode(n, layer) {
   const { x, y, w, d, h } = n, st = (KIND[n.kind] || KIND.stage).style;
-  const g = el('g', { class: 'node', 'data-id': n.id, tabindex: 0, role: 'button', 'aria-label': n.name }, layer);
+  const g = n.el = el('g', { class: 'node', 'data-id': n.id, tabindex: 0, role: 'button', 'aria-label': n.name }, layer);
   if (st === 'rounded') for (let i = 0; i < 3; i++) roundedSlab(g, n, (i * h) / 3, ((i + 1) * h) / 3);
   else prism(g, n, 0, h, st === 'box' ? 'hatch' : st);
   if (st === 'stack') for (let z = 0.3; z < h - 0.05; z += 0.3) el('polyline', { class: 'plate', points: pts([P(x, y + d, z), P(x + w, y + d, z), P(x + w, y, z)]) }, g);
   const lines = wrap(n.name, Math.floor((w * U - 8) / 4.9));
   const c = P(x + w / 2, y + d / 2, h);
   const t = el('text', { class: 'ttl' }, g);
+  if (META.blockNames && state.scene === 'main') titles.push({ t, c });
   lines.forEach((s, i) => { el('tspan', { x: c[0].toFixed(1), y: (c[1] + (i - (lines.length - 1) / 2) * 10 + 3).toFixed(1) }, t).textContent = s; });
   if (n.num) el('text', { class: 'num', transform: isoM(P(x + 0.25, y + 0.95, h)) }, g).textContent = n.num;
   n.box = [P(x, y + d), P(x + w, y), P(x, y, h), P(x + w, y + d)];
 }
 
 function build() {
-  scene = state.scene === 'main' ? mainScene() : innerScene(byId[state.scene]);
-  for (const id of ['floor', 'edges', 'pks', 'boxes']) $('#' + id).replaceChildren();
+  scene = state.scene === 'main' ? mainScene() : innerScene(info(state.scene));
+  for (const id of ['floor', 'edges', 'boxes', 'names']) $('#' + id).replaceChildren();
+  names = []; titles = [];
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   const grow = (p) => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); };
   const gx = [1e9, -1e9], gy = [1e9, -1e9];
@@ -330,12 +390,25 @@ function build() {
   for (let x = fx0; x <= fx1; x += 4) d += 'M' + P(x, fy0) + 'L' + P(x, fy1);
   for (let y = fy0; y <= fy1; y += 4) d += 'M' + P(fx0, y) + 'L' + P(fx1, y);
   el('path', { class: 'grid', d }, $('#floor'));
-  for (const z of scene.zones) {
-    const c = [P(z.x0, z.y0), P(z.x1, z.y0), P(z.x1, z.y1), P(z.x0, z.y1)];
-    el('polygon', { class: 'zone', points: pts(c) }, $('#floor'));
-    el('text', { class: 'zlab', transform: isoM(P(z.lx ?? z.x0 + 0.3, z.back ? z.y0 - 0.35 : z.y1 + 0.75)) }, $('#floor')).textContent = z.label;
+  scene.zones.forEach((z, zi) => {
+    /* A zone is a rectangle, or the polygon `poly` of floor points inside the rectangle. */
+    const c = (z.poly || [[z.x0, z.y0], [z.x1, z.y0], [z.x1, z.y1], [z.x0, z.y1]]).map((q) => P(q[0], q[1]));
+    /* A zone with a color is a district: a tinted floor that the reader can click. */
+    /* A zone with `section: true` is a part of a district: a dotted outline with a faint tint. */
+    const tint = !z.color ? {} : z.section ? { style: 'fill:' + z.color + ';fill-opacity:0.07;stroke:' + shade(z.color, 0.55) + ';stroke-dasharray:1 2;stroke-linecap:round' }
+      : { style: 'fill:' + z.color + ';fill-opacity:0.16;stroke:' + shade(z.color, 0.72) } ;
+    el('polygon', { class: 'zone', points: pts(c), 'data-zone': zi, ...tint }, $('#floor'));
+    el('text', { class: 'zlab', transform: isoM(P(z.lx ?? z.x0 + 0.3, z.ly ?? (z.back ? z.y0 - 0.35 : z.y1 + 0.75))), ...(z.color ? { style: 'fill:' + shade(z.color, 0.58) } : {}) }, $('#floor')).textContent = z.label;
+    if (z.color) {
+      /* `name` is the floor rectangle [x0, y0, x1, y1] where the district name stands. The default is the zone rectangle.
+         A section name is smaller, and it shows only if it fits inside its section. */
+      const [nx0, ny0, nx1, ny1] = z.name || [z.x0, z.y0, z.x1, z.y1], [cx, cy] = P((nx0 + nx1) / 2, (ny0 + ny1) / 2);
+      const t = el('text', { class: 'dname', x: cx, y: cy, style: 'fill:' + shade(z.color, z.section ? 0.38 : 0.45) }, $('#names'));
+      t.textContent = z.label;
+      names.push({ t, w: Math.abs(P(nx1, ny0)[0] - P(nx0, ny1)[0]), len: z.label.length, px: z.section ? 10 : 12, room: z.section ? 0.9 : 1.4 });
+    }
     c.forEach(grow); grow(P(z.x0, z.y1 + 1));
-  }
+  });
   for (const f of scene.flows) {
     const p = pts(f.sp);
     f.g = el('g', {}, $('#edges'));
@@ -345,25 +418,45 @@ function build() {
     for (const e of [f.sp[0], f.sp[f.sp.length - 1]]) el('circle', { class: 'pad', cx: e[0].toFixed(1), cy: e[1].toFixed(1), r: 2.2 }, f.g);
     f.sp.forEach(grow);
   }
-  for (const k of scene.pks) {
-    k.el = el('g', { class: 'pk', 'data-pk': k.id }, $('#pks'));
-    el('circle', { class: 'hit', r: 11 }, k.el);
-    el('circle', { class: 'ring', r: 8 }, k.el);
-    el('polygon', { class: 'dot', points: '0,-4.2 7,0 0,4.2 -7,0' }, k.el);
-  }
-  for (const n of scene.nodes.slice().sort((a, b) => a.x + a.w + a.y + a.d - (b.x + b.w + b.y + b.d))) { drawNode(n, $('#boxes')); n.box.forEach(grow); }
+  hot = undefined;
+  scene.order = scene.nodes.slice().sort((a, b) => a.x + a.w + a.y + a.d - (b.x + b.w + b.y + b.d));
+  for (const n of scene.order) { drawNode(n, $('#boxes')); n.box.forEach(grow); }
   const pad = 30;
   home = { x: x0 - pad, y: y0 - pad, w: x1 - x0 + pad * 2, h: y1 - y0 + pad * 2 };
   $('#crumb').hidden = state.scene === 'main';
+  const back = state.stack[state.stack.length - 1];
+  $('#crumb').textContent = '← Back to ' + (!back || back === 'main' ? 'the map' : info(back).name);
   place();
   renderNav(); renderPanel(); mark();
 }
 
+const cv = $('#dots'), ctx = cv.getContext('2d');
+let cvBox = { width: 1, height: 1 }, hot;
+/* The canvas has one pixel for each device pixel. */
+function fit() { cvBox = cv.getBoundingClientRect(); cv.width = Math.round(cvBox.width * devicePixelRatio); cv.height = Math.round(cvBox.height * devicePixelRatio); }
+/* Draws each dot at its place on its line. The canvas uses the same camera as the <svg> layers. */
 function place() {
+  const s = Math.min(cv.width / vb.w, cv.height / vb.h), m = 12;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.setTransform(s, 0, 0, s, (cv.width - vb.w * s) / 2 - vb.x * s, (cv.height - vb.h * s) / 2 - vb.y * s);
+  ctx.fillStyle = '#000'; ctx.strokeStyle = '#f8f9fa'; ctx.lineWidth = 0.8;
   for (const k of scene.pks) {
-    const p = pointAt(k.f, k.dir > 0 ? k.t : 1 - k.t);
-    k.el.setAttribute('transform', 'translate(' + p[0].toFixed(1) + ' ' + p[1].toFixed(1) + ')');
+    const p = k.p = pointAt(k.f, k.dir > 0 ? k.t : 1 - k.t), x = p[0], y = p[1], z = k.sel ? 1.5 : 1;
+    if (x < vb.x - m || x > vb.x + vb.w + m || y < vb.y - m || y > vb.y + vb.h + m) continue;
+    ctx.globalAlpha = k.dim ? 0.2 : 1;
+    ctx.beginPath(); ctx.moveTo(x, y - 4.2 * z); ctx.lineTo(x + 7 * z, y); ctx.lineTo(x, y + 4.2 * z); ctx.lineTo(x - 7 * z, y); ctx.closePath();
+    ctx.fill(); ctx.stroke();
   }
+  ctx.globalAlpha = 1; ctx.strokeStyle = '#000'; ctx.lineWidth = 1;
+  for (const k of scene.pks) if (k.sel || k === hot) { ctx.beginPath(); ctx.arc(k.p[0], k.p[1], 8, 0, 7); ctx.stroke(); }
+}
+/* The dot under the pointer. A block hides the dots behind it. */
+function pkAt(e) {
+  if (e.target.closest('[data-id]')) return undefined;
+  const [x, y] = toSvg(e.clientX, e.clientY);
+  let best, d = 121;
+  for (const k of scene.pks) { const q = (k.p[0] - x) ** 2 + (k.p[1] - y) ** 2; if (q < d) { d = q; best = k; } }
+  return best;
 }
 let last = 0;
 function frame(now) {
@@ -373,7 +466,33 @@ function frame(now) {
 }
 
 /* ---------- Camera ---------- */
-const setVB = (v) => { vb = v; svg.setAttribute('viewBox', [v.x, v.y, v.w, v.h].map((n) => n.toFixed(1)).join(' ')); };
+/* `box` is the screen rectangle of the drawing. The engine reads it only when the size of the drawing changes. */
+let box = svg.getBoundingClientRect();
+const cams = [...document.querySelectorAll('.cam')];
+const scale = () => Math.min(box.width / vb.w, box.height / vb.h);
+const setVB = (v) => {
+  vb = v;
+  const s = scale(), t = 'translate(' + ((box.width - v.w * s) / 2 - v.x * s).toFixed(2) + ' ' + ((box.height - v.h * s) / 2 - v.y * s).toFixed(2) + ') scale(' + s.toFixed(4) + ')';
+  for (const c of cams) c.setAttribute('transform', t);
+  sizeNames();
+  place();
+};
+new ResizeObserver(() => { box = svg.getBoundingClientRect(); fit(); setVB(vb); }).observe(svg);
+/* In the narrow layout the page scrolls. Then the screen rectangle of the drawing moves. */
+addEventListener('scroll', () => { box = svg.getBoundingClientRect(); }, { passive: true });
+/* District names stay 12 screen pixels high, and section names 10. They show only while the floor labels are too small to read, and only if the name fits its zone: a district name is less than 1.4 times its width, a section name less than 0.9 times. */
+let names = [];
+/* If META.blockNames is true, the name of each block of the map keeps a minimum of 10 screen pixels. */
+let titles = [];
+function sizeNames() {
+  const u = unit(), show = 8 / u < 9, k = Math.max(1, (10 * u) / 9.5);
+  for (const { t, c } of titles) t.setAttribute('transform', k > 1 ? `translate(${c[0]} ${c[1]}) scale(${k}) translate(${-c[0]} ${-c[1]})` : '');
+  for (const n of names) {
+    const fits = n.len * n.px * u * 0.68 < n.w * n.room;
+    n.t.style.display = show && fits ? '' : 'none';
+    n.t.style.fontSize = n.px * u + 'px'; n.t.style.strokeWidth = 3 * u + 'px';
+  }
+}
 let anim = 0;
 function flyTo(target, done) {
   cancelAnimationFrame(anim);
@@ -386,8 +505,8 @@ function flyTo(target, done) {
   };
   anim = requestAnimationFrame(step);
 }
-const unit = () => { const r = svg.getBoundingClientRect(); return Math.max(vb.w / r.width, vb.h / r.height); };
-function toSvg(cx, cy) { const m = svg.getScreenCTM().inverse(); return [m.a * cx + m.c * cy + m.e, m.b * cx + m.d * cy + m.f]; }
+const unit = () => 1 / scale();
+function toSvg(cx, cy) { const s = scale(); return [vb.x + (cx - box.left - (box.width - vb.w * s) / 2) / s, vb.y + (cy - box.top - (box.height - vb.h * s) / 2) / s]; }
 function zoomAt(f, cx, cy) {
   const w = Math.min(home.w * 2.5, Math.max(120, vb.w * f)), k = w / vb.w, [px, py] = toSvg(cx, cy);
   setVB({ x: px - (px - vb.x) * k, y: py - (py - vb.y) * k, w, h: vb.h * k });
@@ -395,7 +514,7 @@ function zoomAt(f, cx, cy) {
 const zoomMid = (f) => { const r = svg.getBoundingClientRect(); zoomAt(f, r.left + r.width / 2, r.top + r.height / 2); };
 
 let drag;
-svg.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y, moved: false }; });
+stage.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) return; drag = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y, moved: false }; });
 addEventListener('pointermove', (e) => {
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -405,7 +524,7 @@ addEventListener('pointermove', (e) => {
 });
 let suppress = false;
 addEventListener('pointerup', () => { suppress = Boolean(drag && drag.moved); drag = undefined; svg.classList.remove('drag'); });
-svg.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(Math.exp(e.deltaY * 0.0016), e.clientX, e.clientY); }, { passive: false });
+stage.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(Math.exp(e.deltaY * 0.0016), e.clientX, e.clientY); }, { passive: false });
 
 /* ---------- Selection ---------- */
 const nodeOf = (id) => scene.nodes.find((n) => n.id === id);
@@ -418,53 +537,61 @@ function mark() {
   const s = state.sel;
   const node = s && s.t === 'node' ? s.id : undefined;
   const line = s && (s.t === 'flow' ? flowOf(s.id) : s.t === 'pk' ? pkOf(s.id)?.f : undefined);
-  /* The lines that the selection touches, and the blocks at the ends of those lines. */
-  const lines = line ? [line] : scene.flows.filter((f) => f.a === node || f.b === node);
-  const blocks = new Set([node, ...lines.flatMap((f) => [f.a, f.b])]);
-  const fade = Boolean(node || line);
-  for (const g of svg.querySelectorAll('.node')) {
-    g.classList.toggle('sel', g.dataset.id === node);
-    g.classList.toggle('dim', fade && !blocks.has(g.dataset.id));
-  }
-  for (const f of scene.flows) {
-    f.line.classList.toggle('hot', f === line);
-    f.g.classList.toggle('dim', fade && !lines.includes(f));
-  }
-  for (const k of scene.pks) {
-    k.el.classList.toggle('sel', Boolean(s && s.t === 'pk' && s.id === k.id));
-    k.el.classList.toggle('dim', fade && !lines.includes(k.f));
-  }
+  const zone = s && s.t === 'zone' ? scene.zones[s.id] : undefined;
+  const inZone = zone ? new Set(zoneNodes(zone).map((n) => n.id)) : new Set();
+  /* The lines that the selection touches, and the blocks at the ends of those lines. A district selects its blocks and their lines. */
+  const lines = line ? [line] : zone ? scene.flows.filter((f) => inZone.has(f.a) || inZone.has(f.b)) : scene.flows.filter((f) => f.a === node || f.b === node);
+  const blocks = new Set([node, ...inZone, ...lines.flatMap((f) => [f.a, f.b])]);
+  const fade = Boolean(node || line || zone);
+  const lit = new Set(lines);
+  const dimNode = (n) => fade && !blocks.has(n.id), dimFlow = (f) => fade && !lit.has(f), dimPk = (k) => fade && !lit.has(k.f);
+  for (const n of scene.nodes) n.el.classList.toggle('sel', n.id === node);
+  for (const f of scene.flows) f.line.classList.toggle('hot', f === line);
+  for (const k of scene.pks) { k.sel = Boolean(s && s.t === 'pk' && s.id === k.id); k.dim = dimPk(k); }
+  place();
+  for (const n of scene.nodes) n.el.classList.toggle('dim', dimNode(n));
+  for (const f of scene.flows) f.g.classList.toggle('dim', dimFlow(f));
   for (const b of document.querySelectorAll('.it[data-id]')) b.setAttribute('aria-selected', String(b.dataset.id === node));
 }
-/* Opens the inside of the block `id`. */
-function enter(id) {
-  const n = byId[id];
-  if (!n || !n.inside || state.scene === id) return;
+/* Opens the inside of the block or the step `id`. A port opens a sibling at the same depth. */
+function enter(id, sibling) {
+  const n = info(id);
+  if (!n.inside || state.scene === id) return;
+  if (!sibling) state.stack.push(state.scene);
   state.scene = id; state.sel = undefined; build(); setVB(home);
 }
-/* Opens the block that the scene node `sceneId` shows. A port shows a neighbour block. */
-function enterNode(sceneId) { const n = nodeOf(sceneId); if (n) enter(n.port || n.id); }
+/* Opens the block that the scene node `sceneId` shows. A port shows a neighbour block or a sibling step. */
+function enterNode(sceneId) { const n = nodeOf(sceneId); if (n) enter(n.port || n.id, Boolean(n.port)); }
 function comeOut() {
   if (state.scene === 'main') { select(undefined); return; }
   const id = state.scene;
-  state.scene = 'main'; state.sel = { t: 'node', id }; build(); setVB(home);
+  state.scene = state.stack.pop() || 'main'; state.sel = { t: 'node', id }; build(); setVB(home);
 }
 
-svg.addEventListener('click', (e) => {
+stage.addEventListener('click', (e) => {
+  if (e.target.closest('button')) return;
   if (suppress) { suppress = false; return; }
-  const pk = e.target.closest('[data-pk]'), nd = e.target.closest('[data-id]'), fl = e.target.closest('[data-flow]');
-  select(pk ? { t: 'pk', id: pk.dataset.pk } : nd ? { t: 'node', id: nd.dataset.id } : fl ? { t: 'flow', id: fl.dataset.flow } : undefined);
+  const pk = pkAt(e), nd = e.target.closest('[data-id]'), fl = e.target.closest('[data-flow]'), zn = e.target.closest('[data-zone]');
+  select(pk ? { t: 'pk', id: pk.id } : nd ? { t: 'node', id: nd.dataset.id } : fl ? { t: 'flow', id: fl.dataset.flow } : zn && scene.zones[zn.dataset.zone].color ? { t: 'zone', id: +zn.dataset.zone } : undefined);
 });
-svg.addEventListener('dblclick', (e) => { const nd = e.target.closest('[data-id]'); if (nd) enterNode(nd.dataset.id); });
+stage.addEventListener('dblclick', (e) => { const nd = e.target.closest('[data-id]'); if (nd) enterNode(nd.dataset.id); });
 const HINT = 'double-click a block to enter · ← back · click a dot to inspect · drag to pan · scroll to zoom';
-svg.addEventListener('pointerover', (e) => {
-  const pk = e.target.closest('[data-pk]'), nd = e.target.closest('[data-id]');
-  if (pk) { const p = PK[pkOf(pk.dataset.pk).pk]; $('#hint').textContent = p.title + ' · ' + p.table; }
-  else if (nd) { const n = nodeOf(nd.dataset.id); $('#hint').textContent = n.name + ((byId[n.port || n.id] || {}).inside && (n.port || n.id) !== state.scene ? ' · double-click to enter' : ''); }
+stage.addEventListener('pointerover', (e) => {
+  const nd = e.target.closest('[data-id]');
+  if (nd) { const n = nodeOf(nd.dataset.id); $('#hint').textContent = n.name + (info(n.port || n.id).inside && (n.port || n.id) !== state.scene ? ' · double-click to enter' : ''); }
   else if (e.target.dataset.flow) $('#hint').textContent = flowName(flowOf(e.target.dataset.flow)) + ' · click to read';
+  else if (e.target.dataset.zone && scene.zones[e.target.dataset.zone].color) $('#hint').textContent = scene.zones[e.target.dataset.zone].label + ' · click to read';
   else $('#hint').textContent = HINT;
 });
-svg.addEventListener('keydown', (e) => { const nd = e.target.closest('[data-id]'); if (nd && e.key === 'Enter') { e.preventDefault(); enterNode(nd.dataset.id); } });
+stage.addEventListener('pointermove', (e) => {
+  if (drag) return;
+  const k = pkAt(e);
+  if (k === hot) return;
+  hot = k; svg.style.cursor = k ? 'pointer' : '';
+  if (k) { const p = PK[k.pk]; $('#hint').textContent = p.title + ' · ' + p.table; }
+  if (!state.playing) place();
+});
+stage.addEventListener('keydown', (e) => { const nd = e.target.closest('[data-id]'); if (nd && e.key === 'Enter') { e.preventDefault(); enterNode(nd.dataset.id); } });
 
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -480,12 +607,13 @@ addEventListener('keydown', (e) => {
 
 /* ---------- Legend and panel ---------- */
 function renderNav() {
-  const item = (n) => { const steps = (byId[n.port || n.id] || {}).inside; return '<button class="it" type="button" data-id="' + n.id + '"><span>' + esc(n.name) + '</span><em>' + (steps ? steps.length : '') + '</em></button>'; };
-  const section = (label, list) => (list.length ? '<div class="lab">' + label + '</div>' + list.map(item).join('') : '');
+  const item = (n) => { const steps = info(n.port || n.id).inside; return '<button class="it" type="button" data-id="' + n.id + '"><span>' + esc(n.name) + '</span><em>' + (steps ? steps.length : '') + '</em></button>'; };
+  const chip = (c) => (c ? '<i class="gchip" style="background:' + c + '"></i>' : '');
+  const section = (label, list, color) => (list.length ? '<div class="lab">' + chip(color) + label + '</div>' + list.map(item).join('') : '');
   const of = (g, side) => scene.nodes.filter((n) => n.g === g && (!side || n.id.startsWith(side)));
   $('#nav').innerHTML = scene.parent
     ? '<button class="it" type="button" data-out="1"><span>← The system</span></button>' + section('Comes from', of('port', 'in:')) + section('Steps of ' + esc(scene.parent.name), of('step')) + section('Goes to', of('port', 'out:'))
-    : GROUPS.map(([g, label]) => section(label, of(g))).join('');
+    : GROUPS.map(([g, label, color]) => section(label, of(g), color)).join('');
 }
 $('#nav').addEventListener('click', (e) => {
   const b = e.target.closest('.it'); if (!b) return;
@@ -504,8 +632,8 @@ function flowsOf(id) {
   }).join('');
 }
 function nodePanel(n) {
-  const shown = n.port ? byId[n.port] : n;
-  const group = n.g === 'step' ? 'Step ' + n.num + ' of ' + scene.parent.inside.length + ' · ' + scene.parent.name
+  const shown = n.port ? info(n.port) : n;
+  const group = n.g === 'step' ? (n.num ? 'Step ' + n.num + ' of ' + n.count + ' · ' + n.of : 'Part of ' + n.of)
     : n.port ? (n.id.startsWith('in:') ? 'Comes from' : 'Goes to')
     : (GROUPS.find((g) => g[0] === n.g) || [])[1] + (n.proc ? ' · ' + n.proc + ' process' : '');
   const files = '<h2>Files</h2><ul>' + (shown.files || []).map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul>';
@@ -537,10 +665,12 @@ function legend() {
     const kinds = Object.keys(KIND).filter((k) => KIND[k].style === style && NODES.some((n) => n.kind === k)).map((k) => KIND[k].is);
     return kinds.length ? '<li>' + STYLE_NAME[style] + ' is ' + orList(kinds) + '.</li>' : '';
   });
+  const colored = GROUPS.filter((g) => g[2]);
   return styles.join('')
-    + (ZONES.length ? '<li>A dashed outline shows the process that owns the blocks.</li>' : '')
+    + (ZONES.some((z) => !z.color) ? '<li>A dashed outline shows the process that owns the blocks.</li>' : '')
+    + (colored.length ? '<li>A tinted floor is one service. Click it to read it. Its color is its group:</li>' + colored.map(([, label, c]) => '<li><i class="gchip" style="background:' + c + '"></i>' + esc(label) + '</li>').join('') : '')
     + (FLOWS.some((f) => f.dash) ? '<li>A dashed line is a conditional connection.</li>' : '')
-    + (Object.keys(PK).length ? '<li>A dot is one real row from the ' + esc(META.snapshot) + '.</li>' : '');
+    + (Object.keys(PK).length ? '<li>' + (META.dots ? esc(META.dots) : 'A dot is one real row from the ' + esc(META.snapshot) + '.') + '</li>' : '');
 }
 function overviewPanel() {
   const head = '<div class="lab eyebrow">' + esc(META.repo) + '</div><h1>' + esc(OVERVIEW.title) + '</h1>';
@@ -550,10 +680,32 @@ function overviewPanel() {
     + '<h2>Controls</h2><ul><li>Double-click a block to enter it.</li><li>Press ← or Esc to go back.</li><li>Click a block, a line or a dot to read it.</li>'
     + (TRACE.length ? '<li>Click "Trace one step" to follow ' + esc(META.trace) + '.</li>' : '') + '</ul>';
 }
+/* The blocks that lie fully inside a zone. */
+/* True if the floor point (x, y) is inside the polygon `poly`. */
+function inPoly(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+const zoneNodes = (z) => scene.nodes.filter((n) => (z.poly ? inPoly(z.poly, n.x + n.w / 2, n.y + n.d / 2)
+  : n.x >= z.x0 && n.x + n.w <= z.x1 && n.y >= z.y0 && n.y + n.d <= z.y1));
+function zonePanel(z) {
+  const group = (GROUPS.find((g) => g[0] === z.g) || [])[1];
+  const list = zoneNodes(z).map((n) => '<li><button class="lnk" type="button" data-node="' + n.id + '">' + esc(n.name) + '</button>' + (n.inside ? ' <span class="sub">' + n.inside.length + ' steps</span>' : '') + '</li>').join('');
+  const kind = z.section ? 'repository' : 'district';
+  let h = '<div class="lab eyebrow">' + esc(group ? group + ' · ' + kind : kind) + '</div><h1>' + esc(z.label) + '</h1>';
+  if (state.tab === 'does') h += paras(z.does) + (list ? '<h2>Blocks</h2><ul>' + list + '</ul>' : '');
+  else h += paras(z.built) + (z.files ? '<h2>Repositories</h2><ul>' + z.files.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul>' : '');
+  return h;
+}
 function renderPanel() {
   const s = state.sel;
   let h;
-  if (s && s.t === 'pk' && pkOf(s.id)) h = pkPanel(pkOf(s.id));
+  if (s && s.t === 'zone' && scene.zones[s.id]) h = zonePanel(scene.zones[s.id]);
+  else if (s && s.t === 'pk' && pkOf(s.id)) h = pkPanel(pkOf(s.id));
   else if (s && s.t === 'flow' && flowOf(s.id)) h = flowPanel(flowOf(s.id));
   else if (s && s.t === 'node' && nodeOf(s.id)) h = nodePanel(nodeOf(s.id));
   else if (scene.parent) h = nodePanel(scene.parent);
@@ -563,8 +715,8 @@ function renderPanel() {
   $('#tab-built').setAttribute('aria-selected', String(state.tab === 'built'));
 }
 $('#panel').addEventListener('click', (e) => {
-  const a = e.target.closest('[data-sel]'), b = e.target.closest('[data-in]'), c = e.target.closest('[data-line]');
-  if (a) select({ t: 'pk', id: a.dataset.sel }); else if (b) enter(b.dataset.in); else if (c) select({ t: 'flow', id: c.dataset.line });
+  const a = e.target.closest('[data-sel]'), b = e.target.closest('[data-in]'), c = e.target.closest('[data-line]'), d = e.target.closest('[data-node]');
+  if (a) select({ t: 'pk', id: a.dataset.sel }); else if (b) enter(b.dataset.in); else if (c) select({ t: 'flow', id: c.dataset.line }); else if (d) select({ t: 'node', id: d.dataset.node });
 });
 $('#tab-does').addEventListener('click', () => { state.tab = 'does'; renderPanel(); });
 $('#tab-built').addEventListener('click', () => { state.tab = 'built'; renderPanel(); });
@@ -573,7 +725,7 @@ $('#tab-built').addEventListener('click', () => { state.tab = 'built'; renderPan
 function setPlaying(on) { state.playing = on; $('#play').textContent = on ? 'Pause the flow' : '▶ Resume the flow'; }
 $('#play').addEventListener('click', () => setPlaying(!state.playing));
 $('#trace').addEventListener('click', () => {
-  if (state.scene !== 'main') { state.scene = 'main'; build(); setVB(home); }
+  if (state.scene !== 'main') { state.scene = 'main'; state.stack = []; build(); setVB(home); }
   setPlaying(false);
   const k = pkOf(TRACE[state.trace % TRACE.length]); state.trace++;
   k.t = 0.5; place(); select({ t: 'pk', id: k.id });
@@ -585,6 +737,6 @@ $('#zout').addEventListener('click', () => zoomMid(1.33));
 
 $('#bar').insertAdjacentHTML('afterbegin', [['Repository', META.repo], ...META.facts].map(([k, v]) => '<div class="stat"><div class="lab">' + esc(k) + '</div><b>' + esc(v) + '</b></div>').join(''));
 $('#trace').hidden = TRACE.length === 0;
-build(); setVB(home); setPlaying(state.playing); $('#hint').textContent = HINT;
+fit(); build(); setVB(home); setPlaying(state.playing); $('#hint').textContent = HINT;
 requestAnimationFrame((t) => { last = t; frame(t); });
 </script>

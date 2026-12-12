@@ -1,0 +1,1 @@
+/Users/gabe/.claude/commands/generate-docs.md

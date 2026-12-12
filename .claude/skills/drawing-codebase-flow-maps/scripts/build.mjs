@@ -74,14 +74,37 @@ for (const n of NODES) {
   if (OUTSIDE.has(n.kind)) { if (steps) errors.push(`${at}: an outside block has no steps`); continue; }
   if (!Array.isArray(steps) || steps.length < 2) { errors.push(`${at}: STEPS.${n.id} needs 2 or more steps`); continue; }
   if (steps.length > 8) warnings.push(`${at}: ${steps.length} steps. 3 to 8 steps read best`);
-  steps.forEach((s, i) => {
-    const sat = `step ${n.id}/${i + 1}`;
+  /* A step can hold its own steps in `inside`, to any depth. Each level has 2 to 8 steps. */
+  const checkSteps = (list, at) => list.forEach((s, i) => {
+    const sat = `${at}/${i + 1}`;
     if (!s.n || !s.f) errors.push(`${sat}: n and f are mandatory`);
     else checkPath(sat, s.f);
     lint(`${sat} d`, s.d);
     lint(`${sat} why`, s.why);
     if (s.pk && !PK[s.pk]) errors.push(`${sat}: packet "${s.pk}" does not exist`);
+    /* `ports` are the neighbours of the step: a block of the map, or a sibling step "<block>/<index>". `steps` are indexes of `inside`. */
+    for (const [j, q] of (s.ports || []).entries()) {
+      const pat = `${sat} port ${j + 1}`;
+      const sib = /^(.+)\/(\d+)$/.exec(q.id || '');
+      if (!byId[q.id] && !(sib && byId[sib[1]] && STEPS[sib[1]] && STEPS[sib[1]][+sib[2]])) errors.push(`${pat}: "${q.id}" is not a block or a sibling step`);
+      if (typeof q.in !== 'boolean') errors.push(`${pat}: in must be true or false`);
+      if (!Array.isArray(q.steps) || q.steps.some((k) => !s.inside || !s.inside[k])) errors.push(`${pat}: steps must be indexes of inside`);
+      for (const key of [q.pk, ...Object.values(q.sp || {})]) if (key && !PK[key]) errors.push(`${pat}: packet "${key}" does not exist`);
+      if (q.what) lint(`${pat} what`, q.what);
+    }
+    if (s.inside !== undefined) {
+      if (!Array.isArray(s.inside) || s.inside.length < 2 || s.inside.length > 8) errors.push(`${sat}: inside needs 2 to 8 steps`);
+      else checkSteps(s.inside, sat);
+    }
   });
+  checkSteps(steps, `step ${n.id}`);
+  /* A block with `parts` has steps that work side by side. `links` connect two of them. */
+  for (const [j, k] of (n.links || []).entries()) {
+    if (!n.parts) errors.push(`${at}: links need parts: true`);
+    if (!steps[k.a] || !steps[k.b] || k.a === k.b) errors.push(`${at} link ${j + 1}: a and b must be two step indexes`);
+    if (k.pk && !PK[k.pk]) errors.push(`${at} link ${j + 1}: packet "${k.pk}" does not exist`);
+    lint(`${at} link ${j + 1} what`, k.what);
+  }
 }
 for (const id of Object.keys(STEPS)) if (!byId[id]) errors.push(`STEPS.${id}: no block has this id`);
 for (const [key, p] of Object.entries(PK)) {
@@ -92,6 +115,19 @@ for (const [key, p] of Object.entries(PK)) {
 }
 
 /* ---------- Geometry ---------- */
+/* The zones that hold block n. Zones can nest: a section inside a district. The proc of a block must be the label of one of them. */
+const holds = (z, n) => (z.poly ? [[n.x, n.y], [n.x + n.w, n.y], [n.x + n.w, n.y + n.d], [n.x, n.y + n.d]].every(([x, y]) => inPoly(z.poly, x, y))
+  : n.x >= z.x0 && n.x + n.w <= z.x1 && n.y >= z.y0 && n.y + n.d <= z.y1);
+const holders = (n) => ZONES.filter((z) => holds(z, n));
+/* True if the floor point (x, y) is inside the polygon `poly`. A missing polygon holds no point. */
+function inPoly(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = (poly || []).length - 1; i < (poly || []).length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
 function side(p, n) {
   const inX = p[0] >= n.x - EPS && p[0] <= n.x + n.w + EPS, inY = p[1] >= n.y - EPS && p[1] <= n.y + n.d + EPS;
   if (!inX || !inY) return undefined;
@@ -130,6 +166,7 @@ for (const f of FLOWS) {
   if (!a || !b) { errors.push(`line ${f.id}: block "${a ? f.b : f.a}" does not exist`); continue; }
   lint(`line ${f.id} what`, f.what);
   for (const key of ['pk', 'rk']) if (f[key] && !PK[f[key]]) errors.push(`line ${f.id}: packet "${f[key]}" does not exist`);
+  for (const [side, map] of Object.entries(f.sp || {})) for (const key of Object.values(map)) if (!PK[key]) errors.push(`line ${f.id}: packet "${key}" of sp.${side} does not exist`);
   if (!Array.isArray(f.path) || f.path.length < 2) { errors.push(`line ${f.id}: path needs 2 or more points`); continue; }
   for (const p of [f.path[0], f.path[f.path.length - 1]]) {
     const key = p.join(',');
@@ -178,19 +215,32 @@ for (let i = 0; i < NODES.length; i++) for (let j = i + 1; j < NODES.length; j++
 const packetIds = new Set(FLOWS.flatMap((f) => [f.pk && f.id, f.rk && `${f.id}~`]).filter(Boolean));
 for (const id of TRACE) if (!packetIds.has(id)) errors.push(`TRACE: "${id}" is not a packet. Use a line id with pk, or the id and "~" for rk`);
 for (const n of NODES) if (!FLOWS.some((f) => f.a === n.id || f.b === n.id)) warnings.push(`block ${n.id}: no line connects it`);
+const HEX = /^#[0-9a-f]{6}$/i;
+for (const g of GROUPS) if (g[2] !== undefined && !HEX.test(g[2])) errors.push(`group ${g[0]}: the color must be #rrggbb`);
 for (const z of ZONES) {
   if (!(z.x0 < z.x1 && z.y0 < z.y1) || !z.label) errors.push(`zone ${z.label}: needs x0 < x1, y0 < y1 and a label`);
+  /* A zone with a color is a district that the reader can click. Its text is optional. */
+  if (z.color !== undefined && !HEX.test(z.color)) errors.push(`zone ${z.label}: the color must be #rrggbb`);
+  if (z.g !== undefined && !groups.has(z.g)) errors.push(`zone ${z.label}: group "${z.g}" is not in GROUPS`);
+  for (const key of ['does', 'built']) if (z[key] !== undefined) (Array.isArray(z[key]) ? z[key] : [z[key]]).forEach((p, i) => lint(`zone ${z.label} ${key}[${i}]`, p));
+  for (const f of z.files || []) checkPath(`zone ${z.label}`, f);
   /* The floor area of the label: 0.31 units for each character along x, 0.4 units along y. */
-  const lx0 = z.lx ?? z.x0 + 0.3, lx1 = lx0 + 0.31 * String(z.label).length, ly0 = z.back ? z.y0 - 0.75 : z.y1 + 0.35, ly1 = ly0 + 0.4;
+  if (z.poly) {
+    const ok = Array.isArray(z.poly) && z.poly.length >= 4 && z.poly.every((q, i) => { const r = z.poly[(i + 1) % z.poly.length]; return (q[0] === r[0]) !== (q[1] === r[1]) && q[0] >= z.x0 - EPS && q[0] <= z.x1 + EPS && q[1] >= z.y0 - EPS && q[1] <= z.y1 + EPS; });
+    if (!ok) errors.push(`zone ${z.label}: poly must be 4 or more points inside the rectangle, and each side must be parallel to x or y`);
+  }
+  const lx0 = z.lx ?? z.x0 + 0.3, lx1 = lx0 + 0.31 * String(z.label).length, ly0 = z.ly !== undefined ? z.ly - 0.4 : z.back ? z.y0 - 0.75 : z.y1 + 0.35, ly1 = ly0 + 0.4;
   for (const g of segs) {
     const over = Math.max(g.p[0], g.q[0]) > lx0 && Math.min(g.p[0], g.q[0]) < lx1 && Math.max(g.p[1], g.q[1]) > ly0 && Math.min(g.p[1], g.q[1]) < ly1;
     if (over) warnings.push(`zone ${z.label}: line ${g.id} goes through the label. Set lx, or set back: true`);
   }
   for (const n of NODES) {
-    const inside = n.x >= z.x0 && n.x + n.w <= z.x1 && n.y >= z.y0 && n.y + n.d <= z.y1;
-    const apart = n.x >= z.x1 || n.x + n.w <= z.x0 || n.y >= z.y1 || n.y + n.d <= z.y0;
+    /* A zone with `poly` holds a block if the four corners of the block are inside the polygon. */
+    const corners = [[n.x, n.y], [n.x + n.w, n.y], [n.x + n.w, n.y + n.d], [n.x, n.y + n.d]].filter(([x, y]) => inPoly(z.poly, x, y)).length;
+    const inside = z.poly ? corners === 4 : n.x >= z.x0 && n.x + n.w <= z.x1 && n.y >= z.y0 && n.y + n.d <= z.y1;
+    const apart = z.poly ? corners === 0 : n.x >= z.x1 || n.x + n.w <= z.x0 || n.y >= z.y1 || n.y + n.d <= z.y0;
     if (!inside && !apart) errors.push(`zone ${z.label}: block ${n.id} is half inside`);
-    if (inside && n.proc !== z.label) warnings.push(`zone ${z.label}: block ${n.id} is inside but its proc is "${n.proc}"`);
+    if (inside && n.proc !== z.label && !holders(n).some((h) => h.label === n.proc)) warnings.push(`zone ${z.label}: block ${n.id} is inside but its proc is "${n.proc}"`);
   }
 }
 

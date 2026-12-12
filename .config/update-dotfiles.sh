@@ -49,11 +49,16 @@ echo "Adding items to git"
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/settings.json
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/programs.json
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/layouts/my-main.json
+/usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/layouts/my-herdr.json
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/themes/
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/agenttrail/
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/auto-title/
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/my-menu/
 /usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/my-spaces/
+/usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/agent-usage/
+/usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/better-alerts/
+/usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/git-diff/
+/usr/bin/git --git-dir=$HOME/.cfg/ --work-tree=$HOME add ~/.config/herdr-app/mods/git-panel/
 
 
 echo "Committing changes"
